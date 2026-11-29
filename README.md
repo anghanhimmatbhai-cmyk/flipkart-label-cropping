@@ -1,4 +1,4 @@
-# LabelFlow — Flipkart label cropper
+# LabelFlow — Shipping label PDF tool
 
 A browser based React app that accepts a print-label PDF and creates a new PDF with the top shipping-label area from every page. Output pages are 4.1 × 6 inches at 203 DPI. PDF processing happens locally in the browser.
 
