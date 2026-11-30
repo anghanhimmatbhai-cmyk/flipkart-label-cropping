@@ -268,6 +268,7 @@ function App() {
       const output = await PDFDocument.create();
       const editableSource = await PDFDocument.load(await file.arrayBuffer());
       let outputPageCount;
+      let skippedAmazonPages = 0;
       if (mode === 'amazon') {
         setMessage('Checking this PDF for Amazon shipping labels…');
         if (await looksLikeFlipkartLabelPdf(source)) {
@@ -311,27 +312,30 @@ function App() {
           setMessage('No Amazon shipping label pages were found. Please upload an Amazon label print PDF.');
           return;
         }
-        const matchedInvoices = labels.map(label => label.orderId ? findInvoiceForLabel(label.orderId, invoices) : null);
-        for (const [index, label] of labels.entries()) {
-          if (!label.orderId) throw new Error(`OCR could not recognize a valid Order ID on shipping label page ${label.pageNo}. Check that the label is clear and readable. No pages were removed.`);
-          const invoice = matchedInvoices[index];
-          if (!invoice) throw new Error(`No invoice matched shipping label digits ${label.orderId}. No pages were removed.`);
-          if (!invoice.products.length || invoice.products.some(product => !product.sku || !product.qty)) {
-            throw new Error(`SKU or Qty could not be extracted for Order ID ${label.orderId}. No pages were removed.`);
-          }
+        // Some print batches contain blank, damaged, or otherwise incomplete
+        // pages. Keep only label pages with a recognized Order ID and a usable
+        // matching invoice; skip the rest so one bad page cannot stop the batch.
+        const matchedLabels = labels.flatMap(label => {
+          if (!label.orderId) return [];
+          const invoice = findInvoiceForLabel(label.orderId, invoices);
+          if (!invoice || !invoice.products.length || invoice.products.some(product => !product.sku || !product.qty)) return [];
+          return [{ label, invoice }];
+        });
+        const matchedInvoicePages = new Set(matchedLabels.map(({ invoice }) => invoice.pageNo));
+        skippedAmazonPages = labels.length - matchedLabels.length + invoices.length - matchedInvoicePages.size;
+        if (!matchedLabels.length) {
+          setMessage('No complete Amazon label and invoice pairs were found. Pages without a readable Order ID or required item details were skipped.');
+          return;
         }
-        const matchedInvoicePages = new Set(matchedInvoices.filter(Boolean).map(invoice => invoice.pageNo));
-        const unmatchedInvoice = invoices.find(invoice => !matchedInvoicePages.has(invoice.pageNo));
-        if (unmatchedInvoice) throw new Error(`Invoice page ${unmatchedInvoice.pageNo} has no matching shipping label. No pages were removed.`);
         const font = await output.embedFont(StandardFonts.HelveticaBoldOblique);
-        const copiedPages = await output.copyPages(editableSource, labels.map(label => label.pageNo - 1));
+        const copiedPages = await output.copyPages(editableSource, matchedLabels.map(({ label }) => label.pageNo - 1));
         copiedPages.forEach((page, index) => {
-          const invoice = matchedInvoices[index];
+          const invoice = matchedLabels[index].invoice;
           addAmazonProductsToLabel(page, invoice.products, font);
           output.addPage(page);
           setProgress(60 + Math.round(((index + 1) / copiedPages.length) * 40));
         });
-        outputPageCount = labels.length;
+        outputPageCount = matchedLabels.length;
         setProgress(100);
       } else {
         setMessage('Checking for a Flipkart shipping label…');
@@ -351,7 +355,11 @@ function App() {
       const bytes = await output.save();
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
       setResult({ url, pages: outputPageCount, downloadName: makeDownloadFileName(outputPageCount, mode) });
-      setMessage(mode === 'amazon' ? 'Your Amazon labels are ready.' : 'Your cropped labels are ready.');
+      if (mode === 'amazon') {
+        setMessage(skippedAmazonPages
+          ? `Your Amazon labels are ready. Skipped ${skippedAmazonPages} incomplete or unmatched page${skippedAmazonPages === 1 ? '' : 's'}.`
+          : 'Your Amazon labels are ready.');
+      } else setMessage('Your cropped labels are ready.');
     } catch (error) {
       console.error(error);
       setMessage(error?.message || 'This PDF could not be processed. Please try another file.');
