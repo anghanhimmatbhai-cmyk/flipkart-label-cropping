@@ -110,7 +110,7 @@ function addAmazonProductsToLabel(page, products, font) {
   page.drawRectangle({ x: band.x, y: band.y, width: band.width, height: band.height, color: rgb(1, 1, 1) });
   printable.forEach((line, index) => page.drawText(line, {
     x: band.x + 6, y: band.y + band.height - 13 - index * 10,
-    size: 10, font, color: rgb(0, 0, 0), maxWidth: band.width - 12,
+    size: 10, font, color: rgb(0, 0, 0), opacity: 0.5, maxWidth: band.width - 12,
   }));
 }
 
@@ -244,6 +244,7 @@ function App() {
   const [result, setResult] = useState(null);
   const [fileName, setFileName] = useState('');
   const [mode, setMode] = useState('flipkart');
+  const [amazonWithSku, setAmazonWithSku] = useState(false);
 
   useEffect(() => {
     if (!result?.url) return undefined;
@@ -268,7 +269,6 @@ function App() {
       const output = await PDFDocument.create();
       const editableSource = await PDFDocument.load(await file.arrayBuffer());
       let outputPageCount;
-      let skippedAmazonPages = 0;
       if (mode === 'amazon') {
         setMessage('Checking this PDF for Amazon shipping labels…');
         if (await looksLikeFlipkartLabelPdf(source)) {
@@ -276,7 +276,7 @@ function App() {
           return;
         }
         setMessage('Removing invoice pages and keeping Amazon shipping labels…');
-        setMessage('Reading Amazon Order IDs and invoice items…');
+        setMessage(amazonWithSku ? 'Reading Amazon Order IDs and invoice items…' : 'Finding Amazon shipping labels…');
         const labels = [];
         const invoices = [];
         let ocrWorker = null;
@@ -290,8 +290,8 @@ function App() {
               const operators = await page.getOperatorList();
               const hasImages = operators.fnArray.some(fn => fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintJpegXObject || fn === pdfjs.OPS.paintInlineImageXObject);
               if (AMAZON_LABEL_MARKERS.test(text) || hasImages) {
-                let orderId = orderMatchKey(text);
-                if (!orderId && hasImages) {
+                let orderId = amazonWithSku ? orderMatchKey(text) : '';
+                if (amazonWithSku && !orderId && hasImages) {
                   if (!ocrWorker) {
                     setMessage('Preparing Order ID recognition…');
                     ocrWorker = await createWorker('eng', 1);
@@ -315,27 +315,24 @@ function App() {
         // Some print batches contain blank, damaged, or otherwise incomplete
         // pages. Keep only label pages with a recognized Order ID and a usable
         // matching invoice; skip the rest so one bad page cannot stop the batch.
-        const matchedLabels = labels.flatMap(label => {
-          if (!label.orderId) return [];
-          const invoice = findInvoiceForLabel(label.orderId, invoices);
-          if (!invoice || !invoice.products.length || invoice.products.some(product => !product.sku || !product.qty)) return [];
-          return [{ label, invoice }];
+        const labelsToKeep = labels.map(label => {
+          const invoice = amazonWithSku && label.orderId ? findInvoiceForLabel(label.orderId, invoices) : null;
+          const usableInvoice = invoice?.products.length && invoice.products.every(product => product.sku && product.qty) ? invoice : null;
+          return { label, invoice: usableInvoice };
         });
-        const matchedInvoicePages = new Set(matchedLabels.map(({ invoice }) => invoice.pageNo));
-        skippedAmazonPages = labels.length - matchedLabels.length + invoices.length - matchedInvoicePages.size;
-        if (!matchedLabels.length) {
-          setMessage('No complete Amazon label and invoice pairs were found. Pages without a readable Order ID or required item details were skipped.');
+        if (!labelsToKeep.length) {
+          setMessage('No Amazon shipping label pages were found. Please upload an Amazon label print PDF.');
           return;
         }
-        const font = await output.embedFont(StandardFonts.HelveticaBoldOblique);
-        const copiedPages = await output.copyPages(editableSource, matchedLabels.map(({ label }) => label.pageNo - 1));
+        const font = amazonWithSku ? await output.embedFont(StandardFonts.HelveticaBoldOblique) : null;
+        const copiedPages = await output.copyPages(editableSource, labelsToKeep.map(({ label }) => label.pageNo - 1));
         copiedPages.forEach((page, index) => {
-          const invoice = matchedLabels[index].invoice;
-          addAmazonProductsToLabel(page, invoice.products, font);
+          const invoice = labelsToKeep[index].invoice;
+          if (invoice) addAmazonProductsToLabel(page, invoice.products, font);
           output.addPage(page);
           setProgress(60 + Math.round(((index + 1) / copiedPages.length) * 40));
         });
-        outputPageCount = matchedLabels.length;
+        outputPageCount = labelsToKeep.length;
         setProgress(100);
       } else {
         setMessage('Checking for a Flipkart shipping label…');
@@ -356,15 +353,13 @@ function App() {
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
       setResult({ url, pages: outputPageCount, downloadName: makeDownloadFileName(outputPageCount, mode) });
       if (mode === 'amazon') {
-        setMessage(skippedAmazonPages
-          ? `Your Amazon labels are ready. Skipped ${skippedAmazonPages} incomplete or unmatched page${skippedAmazonPages === 1 ? '' : 's'}.`
-          : 'Your Amazon labels are ready.');
+        setMessage('Your Amazon labels are ready.');
       } else setMessage('Your cropped labels are ready.');
     } catch (error) {
       console.error(error);
       setMessage(error?.message || 'This PDF could not be processed. Please try another file.');
     } finally { setBusy(false); }
-  }, [mode]);
+  }, [mode, amazonWithSku]);
 
   const onInputChange = event => { processFile(event.target.files?.[0]); event.target.value = ''; };
   const onFileDragOver = event => {
@@ -389,6 +384,7 @@ function App() {
     <main className="main">
       <div className="hero"><div className="pill"><span className="sparkle">✦</span> {mode === 'amazon' ? 'AMAZON LABEL TOOL' : 'FLIPKART LABEL TOOL'}</div><h1>{mode === 'amazon' ? <>Invoices removed.<br/><span>Labels ready.</span></> : <>Labels cropped.<br/><span>Ready to print.</span></>}</h1></div>
       {!busy && <div className="mode-picker" role="group" aria-label="Shipping platform"><button className={mode === 'flipkart' ? 'selected' : ''} onClick={() => setMode('flipkart')}>Flipkart <small>Auto-crop labels</small></button><button className={mode === 'amazon' ? 'selected' : ''} onClick={() => setMode('amazon')}>Amazon <small>Remove invoice pages</small></button></div>}
+      {mode === 'amazon' && <label className="amazon-sku-option"><input type="checkbox" checked={amazonWithSku} disabled={busy} onChange={event => setAmazonWithSku(event.target.checked)} /><span>With SKU</span><span className="sku-option-separator">/</span><span>Without SKU</span></label>}
       <section className={`drop-card ${isDragOver ? 'drop-active' : ''} ${busy ? 'is-busy' : ''}`}>
         {!busy && !result && <><div className="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></div><h2>Drop your PDF here</h2><p>or choose a file from your device</p><button className="button primary" onClick={() => inputRef.current?.click()}>Choose PDF <span>↑</span></button><div className="file-note">PDF files · Multiple labels supported</div></>}
         {busy && <div className="processing"><div className="spinner"></div><h2>{mode === 'amazon' ? 'Keeping your Amazon labels' : 'Working through your labels'}</h2><p>{message}</p><div className="progress-track"><div className="progress-fill" style={{width: `${Math.max(5, progress)}%`}} /></div><div className="progress-caption"><span>{mode === 'amazon' ? 'Removing invoice pages' : 'Auto-cropping pages'}</span><span>{progress}%</span></div></div>}
