@@ -114,14 +114,14 @@ function wrapSku(value, maxChars = 58) {
 function addAmazonProductsToLabel(page, products, font) {
   // Blank band on the sample Amazon A4 shipping label, above its lower routing block.
   const band = { x: 48, y: 124, width: 499, height: 76 };
-  const lines = products.flatMap(({ sku, qty }) => wrapSku(`Q-${qty || 1} : ${sku}`));
+  const lines = products.flatMap(({ sku, qty }) => wrapSku(`Q-${qty} : ${sku}`));
   const maxLines = 6;
   const printable = lines.slice(0, maxLines);
   if (lines.length > maxLines) printable[maxLines - 1] = 'More items: check this label';
   page.drawRectangle({ x: band.x, y: band.y, width: band.width, height: band.height, color: rgb(1, 1, 1) });
   printable.forEach((line, index) => page.drawText(line, {
     x: band.x + 6, y: band.y + band.height - 13 - index * 10,
-    size: 10, font, color: rgb(0, 0, 0), opacity: 0.5, maxWidth: band.width - 12,
+    size: 12, font, color: rgb(0, 0, 0), maxWidth: band.width - 12,
   }));
 }
 
@@ -282,20 +282,20 @@ function App() {
       setMessage('Choose a PDF file to get started.');
       return;
     }
-    setBusy(true); setProgress(0); setResult(null); setMessage('Reading PDFâ€¦'); setFileName(file.name);
+    setBusy(true); setProgress(0); setResult(null); setMessage('Reading PDF'); setFileName(file.name);
     try {
       const source = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
       const output = await PDFDocument.create();
       const editableSource = await PDFDocument.load(await file.arrayBuffer());
       let outputPageCount;
       if (mode === 'amazon') {
-        setMessage('Checking this PDF for Amazon shipping labelsâ€¦');
+        setMessage('Checking this PDF for Amazon shipping labels');
         if (await looksLikeFlipkartLabelPdf(source)) {
           setMessage('This looks like a Flipkart label PDF. Switch to the Flipkart tab to crop its labels.');
           return;
         }
-        setMessage('Removing invoice pages and keeping Amazon shipping labelsâ€¦');
-        setMessage(amazonWithSku ? 'Reading Amazon Order IDs and invoice itemsâ€¦' : 'Finding Amazon shipping labelsâ€¦');
+        setMessage('Removing invoice pages and keeping Amazon shipping labels');
+        setMessage(amazonWithSku ? 'Reading Amazon Order IDs and invoice items' : 'Finding Amazon shipping labels');
         const labels = [];
         const invoices = [];
         let ocrWorker = null;
@@ -312,11 +312,11 @@ function App() {
                 let orderId = amazonWithSku ? orderMatchKey(text) : '';
                 if (amazonWithSku && !orderId && hasImages) {
                   if (!ocrWorker) {
-                    setMessage('Preparing Order ID recognitionâ€¦');
+                    setMessage('Preparing Order ID recognition');
                     ocrWorker = await createWorker('eng', 1);
                     await ocrWorker.setParameters({ tessedit_char_whitelist: '0123456789-' });
                   }
-                  setMessage(`Reading shipping label ${labels.length + 1}â€¦`);
+                  setMessage(`Reading shipping label ${labels.length + 1}`);
                   orderId = await recognizeLabelOrderId(page, ocrWorker);
                 }
                 labels.push({ pageNo, orderId });
@@ -358,13 +358,13 @@ function App() {
         outputPageCount = labelsToKeep.length;
         setProgress(100);
       } else {
-        setMessage('Checking for a Flipkart shipping labelâ€¦');
+        setMessage('Checking for a Flipkart shipping label');
         if (!(await looksLikeFlipkartLabelPdf(source))) {
           setMessage('This PDF doesnâ€™t look like a supported Flipkart label print. Please upload the Flipkart label PDF, not an invoice or unrelated document.');
           return;
         }
         for (let i = 1; i <= source.numPages; i++) {
-          setMessage(`Finding label ${i} of ${source.numPages}â€¦`);
+          setMessage(`Finding label ${i} of ${source.numPages}`);
           const page = await source.getPage(i);
           const crop = await findLabelCrop(page);
           await addCroppedPdfPage(editableSource, i, crop, output);
@@ -405,13 +405,13 @@ function App() {
   return <div className={`app-shell theme-${mode}`} onDragOver={onFileDragOver} onDragLeave={onFileDragLeave} onDrop={onFileDrop}>
     <header className="topbar"><a className="brand" href="#"><span className="brand-icon">L</span><span>labelflow<span className="brand-dot">.</span></span></a><div className="topbar-note"><span className="lock">âŒ‘</span> Private processing <span className="top-separator">Â·</span> Files stay on your device</div></header>
     <main className="main">
-      <div className="hero"><div className="pill"><span className="sparkle">âœ¦</span> {mode === 'amazon' ? 'AMAZON LABEL TOOL' : 'FLIPKART LABEL TOOL'}</div><h1>{mode === 'amazon' ? <>Invoices removed.<br/><span>Labels ready.</span></> : <>Labels cropped.<br/><span>Ready to print.</span></>}</h1></div>
+      <div className="hero"><div className="pill">{mode === 'amazon' ? 'AMAZON LABEL TOOL' : 'FLIPKART LABEL TOOL'}</div><h1>{mode === 'amazon' ? <>Invoices removed.<br/><span>Labels ready.</span></> : <>Labels cropped.<br/><span>Ready to print.</span></>}</h1></div>
       {!busy && <div className="mode-picker" role="group" aria-label="Shipping platform"><button className={mode === 'flipkart' ? 'selected' : ''} onClick={() => setMode('flipkart')}>Flipkart <small>Auto-crop labels</small></button><button className={mode === 'amazon' ? 'selected' : ''} onClick={() => setMode('amazon')}>Amazon <small>Remove invoice pages</small></button></div>}
       {mode === 'amazon' && <label className="amazon-sku-option"><input type="checkbox" checked={amazonWithSku} disabled={busy} onChange={event => setAmazonWithSku(event.target.checked)} /><span>Print SKU on labels</span></label>}
       <section className={`drop-card ${isDragOver ? 'drop-active' : ''} ${busy ? 'is-busy' : ''}`}>
-        {!busy && !result && <><div className="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></div><h2>Drop your PDF here</h2><p>or choose a file from your device</p><button className="button primary" onClick={() => inputRef.current?.click()}>Choose PDF <span>â†‘</span></button><div className="file-note">PDF files Â· Multiple labels supported</div></>}
+        {!busy && !result && <><div className="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></div><h2>Drop your PDF here</h2><p>or choose a file from your device</p><button className="button primary" onClick={() => inputRef.current?.click()}>Choose PDF</button><div className="file-note">PDF files Â· Multiple labels supported</div></>}
         {busy && <div className="processing"><div className="spinner"></div><h2>{mode === 'amazon' ? 'Keeping your Amazon labels' : 'Working through your labels'}</h2><p>{message}</p><div className="progress-track"><div className="progress-fill" style={{width: `${Math.max(5, progress)}%`}} /></div><div className="progress-caption"><span>{mode === 'amazon' ? 'Removing invoice pages' : 'Auto-cropping pages'}</span><span>{progress}%</span></div></div>}
-        {!busy && result && <div className="ready"><div className="ready-icon">âœ“</div><div className="ready-tag">ALL DONE</div><h2>Your labels are ready.</h2><p><strong>{result.pages} label{result.pages === 1 ? '' : 's'}</strong> {mode === 'amazon' ? 'kept from' : 'cropped from'} {fileName}</p><a className="button primary download" href={result.url} download={result.downloadName} onClick={() => {
+        {!busy && result && <div className="ready"><div className="ready-tag">ALL DONE</div><h2>Your labels are ready.</h2><p><strong>{result.pages} label{result.pages === 1 ? '' : 's'}</strong> {mode === 'amazon' ? 'kept from' : 'cropped from'} {fileName}</p><a className="button primary download" href={result.url} download={result.downloadName} onClick={() => {
           const downloadUrl = result.url;
           // Give the browser time to start downloading the generated PDF blob.
           window.setTimeout(() => {
