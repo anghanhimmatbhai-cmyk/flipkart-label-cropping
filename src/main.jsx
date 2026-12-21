@@ -94,61 +94,35 @@ function findInvoiceForLabel(labelId, invoices, labelPageNo) {
   return previousInvoice && labelPageNo - previousInvoice.pageNo <= 2 ? previousInvoice : null;
 }
 
-function wrapSku(value, maxChars = 58) {
-  const lines = [];
-  let line = '';
-  for (const word of value.split(/\s+/)) {
-    if (word.length > maxChars) {
-      if (line) { lines.push(line); line = ''; }
-      for (let i = 0; i < word.length; i += maxChars) {
-        const chunk = word.slice(i, i + maxChars);
-        if (i + maxChars < word.length) lines.push(chunk);
-        else line = chunk;
-      }
-    } else if (line && `${line} ${word}`.length > maxChars) {
-      lines.push(line); line = word;
-    } else line = line ? `${line} ${word}` : word;
-  }
-  if (line) lines.push(line);
-  return lines;
+function addAmazonProductsToLabel(page, products, font, bandX) {
+  // Print quantity and SKU as one text line per product, below the label details.
+  const band = { x: bandX, top: 185, width: 499, lineHeight: 12 };
+  const printable = products.slice(0, 5).map(product => `Q-${product.qty} : ${product.sku}`);
+  if (products.length > printable.length) printable[printable.length - 1] = 'More items: check this label';
+  const bandHeight = printable.length * band.lineHeight + 6;
+  page.drawRectangle({ x: band.x, y: band.top - bandHeight, width: band.width, height: bandHeight, color: rgb(1, 1, 1) });
+  printable.forEach((line, index) => {
+    const maxWidth = band.width - 12;
+    const fontSize = Math.max(4, Math.min(9, maxWidth / font.widthOfTextAtSize(line, 9) * 9));
+    page.drawText(line, {
+      x: band.x + 6, y: band.top - 10 - index * band.lineHeight,
+      size: fontSize, font, color: rgb(0, 0, 0),
+    });
+  });
 }
 
-function addAmazonProductsToLabel(page, products, font, bandX) {
-  // Keep a compact SKU and quantity table below the label's item details.
-  const band = { x: bandX, top: 185, width: 499, maxHeight: 76 };
-  const qtyWidth = 58;
-  const headerHeight = 18;
-  const fontSize = 8;
-  const rowGap = 4;
-  const rows = products.slice(0, 3).map(product => {
-    const skuLines = wrapSku(product.sku, 90);
-    const height = Math.max(18, skuLines.length * 9 + rowGap * 2);
-    return { qty: String(product.qty), skuLines, height };
-  });
-  if (products.length > rows.length && rows.length) {
-    rows[rows.length - 1] = { qty: '', skuLines: ['More items: check this label'], height: 18 };
-  }
-  const rowsHeight = rows.reduce((total, row) => total + row.height, 0);
-  const bandHeight = headerHeight + rowsHeight;
-  const bottom = band.top - bandHeight;
-  const left = band.x;
-  const right = left + band.width;
-  const divider = left + qtyWidth;
-  page.drawRectangle({ x: left, y: bottom, width: band.width, height: bandHeight, color: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 0.6 });
-  page.drawLine({ start: { x: divider, y: bottom }, end: { x: divider, y: band.top }, thickness: 0.6, color: rgb(0, 0, 0) });
-  page.drawLine({ start: { x: left, y: band.top - headerHeight }, end: { x: right, y: band.top - headerHeight }, thickness: 0.6, color: rgb(0, 0, 0) });
-  page.drawText('QTY', { x: left + 5, y: band.top - 13, size: fontSize, font, color: rgb(0, 0, 0) });
-  page.drawText('SKU', { x: divider + 5, y: band.top - 13, size: fontSize, font, color: rgb(0, 0, 0) });
-  let rowTop = band.top - headerHeight;
-  rows.forEach(row => {
-    const rowBottom = rowTop - row.height;
-    page.drawLine({ start: { x: left, y: rowBottom }, end: { x: right, y: rowBottom }, thickness: 0.6, color: rgb(0, 0, 0) });
-    page.drawText(row.qty, { x: left + 5, y: rowTop - 12, size: fontSize, font, color: rgb(0, 0, 0), maxWidth: qtyWidth - 10 });
-    row.skuLines.forEach((line, lineIndex) => page.drawText(line, {
-      x: divider + 5, y: rowTop - 12 - lineIndex * 9,
-      size: fontSize, font, color: rgb(0, 0, 0), maxWidth: band.width - qtyWidth - 10,
-    }));
-    rowTop = rowBottom;
+function addAmazonTopMessage(page, value, font) {
+  const text = String(value || '').trim().replace(/\s+/g, ' ');
+  if (!text) return;
+  const fontSize = Math.min(10, (page.getWidth() - 36) / font.widthOfTextAtSize(text, 10) * 10);
+  const safeFontSize = Math.max(4, fontSize);
+  const textWidth = font.widthOfTextAtSize(text, safeFontSize);
+  page.drawText(text, {
+    x: (page.getWidth() - textWidth) / 2,
+    y: page.getHeight() - 21,
+    size: safeFontSize,
+    font,
+    color: rgb(0, 0, 0),
   });
 }
 
@@ -315,6 +289,7 @@ function App() {
   const [fileName, setFileName] = useState('');
   const [mode, setMode] = useState('flipkart');
   const [amazonWithSku, setAmazonWithSku] = useState(true);
+  const [amazonTopText, setAmazonTopText] = useState('');
 
   useEffect(() => {
     if (!result?.url) return undefined;
@@ -407,13 +382,15 @@ function App() {
           setMessage('No Amazon shipping label pages were found. Please upload an Amazon label print PDF.');
           return;
         }
-        const font = amazonWithSku ? await output.embedFont(StandardFonts.HelveticaBold) : null;
+        const hasAmazonTopText = amazonTopText.trim().length > 0;
+        const font = amazonWithSku || hasAmazonTopText ? await output.embedFont(StandardFonts.HelveticaBold) : null;
         const copiedPages = await output.copyPages(editableSource, labelsToKeep.map(({ label }) => label.pageNo - 1));
         for (let index = 0; index < copiedPages.length; index++) {
           const page = copiedPages[index];
           const { label, invoice } = labelsToKeep[index];
           if (label) {
             await centerAmazonLabelPage(output, page, editableSource, label.pageNo, label.shift);
+            addAmazonTopMessage(page, amazonTopText, font);
             if (invoice) addAmazonProductsToLabel(page, invoice.products, font, label.tableX);
           }
           output.addPage(page);
@@ -446,7 +423,7 @@ function App() {
       console.error(error);
       setMessage(error?.message || 'This PDF could not be processed. Please try another file.');
     } finally { setBusy(false); }
-  }, [mode, amazonWithSku]);
+  }, [mode, amazonWithSku, amazonTopText]);
 
   const onInputChange = event => { processFile(event.target.files?.[0]); event.target.value = ''; };
   const onFileDragOver = event => {
@@ -472,6 +449,7 @@ function App() {
       <div className="hero"><div className="pill">{mode === 'amazon' ? 'AMAZON LABEL TOOL' : 'FLIPKART LABEL TOOL'}</div><h1>{mode === 'amazon' ? <>Invoices removed.<br/><span>Labels ready.</span></> : <>Labels cropped.<br/><span>Ready to print.</span></>}</h1></div>
       {!busy && <div className="mode-picker" role="group" aria-label="Shipping platform"><button className={mode === 'flipkart' ? 'selected' : ''} onClick={() => setMode('flipkart')}>Flipkart <small>Auto-crop labels</small></button><button className={mode === 'amazon' ? 'selected' : ''} onClick={() => setMode('amazon')}>Amazon <small>Remove invoice pages</small></button></div>}
       {mode === 'amazon' && <label className="amazon-sku-option"><input type="checkbox" checked={amazonWithSku} disabled={busy} onChange={event => setAmazonWithSku(event.target.checked)} /><span>Print SKU on labels</span></label>}
+      {mode === 'amazon' && <label className="amazon-top-text-option"><span>Optional text at label top</span><input type="text" value={amazonTopText} maxLength={120} disabled={busy} onChange={event => setAmazonTopText(event.target.value)} placeholder="e.g. If you like our product, please leave a 5-star rating" /></label>}
       <section className={`drop-card ${isDragOver ? 'drop-active' : ''} ${busy ? 'is-busy' : ''}`}>
         {!busy && !result && <><div className="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></div><h2>Drop your PDF here</h2><p>or choose a file from your device</p><button className="button primary" onClick={() => inputRef.current?.click()}>Choose PDF</button><div className="file-note">PDF files · Multiple labels supported</div></>}
         {busy && <div className="processing"><div className="spinner"></div><h2>{mode === 'amazon' ? 'Keeping your Amazon labels' : 'Working through your labels'}</h2><p>{message}</p><div className="progress-track"><div className="progress-fill" style={{width: `${Math.max(5, progress)}%`}} /></div><div className="progress-caption"><span>{mode === 'amazon' ? 'Removing invoice pages' : 'Auto-cropping pages'}</span><span>{progress}%</span></div></div>}
