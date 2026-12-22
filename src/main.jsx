@@ -72,26 +72,27 @@ function invoiceRows(text) {
 }
 
 function findInvoiceForLabel(labelId, invoices, labelPageNo) {
+  const usableInvoices = invoices.filter(invoice => invoice.products.length && invoice.products.every(product => product.sku && product.qty));
   const suffix = orderMatchKey(labelId);
-  const suffixMatches = invoices.filter(invoice => orderMatchKey(invoice.orderId) === suffix);
+  const suffixMatches = usableInvoices.filter(invoice => orderMatchKey(invoice.orderId) === suffix);
   if (suffixMatches.length === 1) return suffixMatches[0];
   if (suffixMatches.length > 1) return null;
 
   // If OCR only returns the middle 7-digit group, use it only when it points
   // to exactly one invoice. A suffix match always takes priority.
-  const groupMatches = invoices.filter(invoice => normalizeOrderId(invoice.orderId)?.split('-').includes(labelId));
+  const groupMatches = usableInvoices.filter(invoice => normalizeOrderId(invoice.orderId)?.split('-').includes(labelId));
   if (groupMatches.length === 1) return groupMatches[0];
 
   // Some Amazon label Order IDs are not OCR-readable. In the supplied combined
   // print, labels are followed by their invoices, so use the nearest next one.
-  const nextInvoice = invoices
-    .filter(invoice => invoice.pageNo > labelPageNo && invoice.products.length > 0)
+  const nextInvoice = usableInvoices
+    .filter(invoice => invoice.pageNo > labelPageNo)
     .sort((a, b) => a.pageNo - b.pageNo)[0];
-  if (nextInvoice && nextInvoice.pageNo - labelPageNo <= 2) return nextInvoice;
-  const previousInvoice = invoices
-    .filter(invoice => invoice.pageNo < labelPageNo && invoice.products.length > 0)
+  if (nextInvoice && nextInvoice.pageNo - labelPageNo <= 4) return nextInvoice;
+  const previousInvoice = usableInvoices
+    .filter(invoice => invoice.pageNo < labelPageNo)
     .sort((a, b) => b.pageNo - a.pageNo)[0];
-  return previousInvoice && labelPageNo - previousInvoice.pageNo <= 2 ? previousInvoice : null;
+  return previousInvoice && labelPageNo - previousInvoice.pageNo <= 4 ? previousInvoice : null;
 }
 
 function addAmazonProductsToLabel(page, products, font, bandX) {
@@ -125,14 +126,14 @@ function addAmazonOrderSummary(output, labelsToKeep, bold, regular) {
   const x = 48;
   const tableWidth = 499;
   const columns = [x, x + 48, x + 338, x + 418, x + tableWidth];
-  const rowHeight = 28;
+  const rowHeight = 22;
   let top = 770;
   page.drawText('Amazon Order Summary', { x, y: 800, size: 20, font: bold, color: rgb(0, 0, 0) });
   const drawRow = (cells, isHeader = false) => {
     const bottom = top - rowHeight;
     for (let col = 0; col < 4; col++) {
       page.drawRectangle({ x: columns[col], y: bottom, width: columns[col + 1] - columns[col], height: rowHeight, borderColor: rgb(0, 0, 0), borderWidth: 1, color: isHeader ? rgb(0.92, 0.94, 0.97) : rgb(1, 1, 1) });
-      page.drawText(String(cells[col]), { x: columns[col] + 8, y: bottom + 9, size: isHeader ? 11 : 10, font: isHeader ? bold : regular, color: rgb(0, 0, 0) });
+      page.drawText(String(cells[col]), { x: columns[col] + 8, y: bottom + 6, size: isHeader ? 11 : 10, font: isHeader ? bold : regular, color: rgb(0, 0, 0) });
     }
     top = bottom;
   };
@@ -318,9 +319,30 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('');
+  const [uploadNotice, setUploadNotice] = useState('');
   const [result, setResult] = useState(null);
   const [fileName, setFileName] = useState('');
+  const [selectedFilesByMode, setSelectedFilesByMode] = useState({ flipkart: [], amazon: [] });
+  const [fileThumbnails, setFileThumbnails] = useState([]);
   const [mode, setMode] = useState('flipkart');
+  const selectedFiles = selectedFilesByMode[mode];
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all(selectedFiles.map(async file => {
+      try {
+        const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+        const page = await doc.getPage(1);
+        const viewport = page.getViewport({ scale: 0.28 });
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+        return canvas.toDataURL('image/jpeg', 0.72);
+      } catch { return ''; }
+    })).then(thumbnails => { if (!cancelled) setFileThumbnails(thumbnails); });
+    return () => { cancelled = true; };
+  }, [selectedFiles]);
   const [amazonWithSku, setAmazonWithSku] = useState(true);
   const [amazonOrderSummary, setAmazonOrderSummary] = useState(false);
   const [amazonTopText, setAmazonTopText] = useState('');
@@ -345,12 +367,28 @@ function App() {
     };
   }, [result]);
 
-  const processFile = useCallback(async file => {
+  const processFile = useCallback(async inputFiles => {
+    const files = Array.from(inputFiles || []).filter(file => file.type.includes('pdf') || file.name.toLowerCase().endsWith('.pdf'));
+    if (!files.length) {
+      setMessage('Choose one or more PDF files to get started.');
+      return;
+    }
+    setSelectedFilesByMode(current => ({ ...current, [mode]: files }));
+    let file = files[0];
+    if (files.length > 1) {
+      const combined = await PDFDocument.create();
+      for (const selectedFile of files) {
+        const document = await PDFDocument.load(await selectedFile.arrayBuffer());
+        const pages = await combined.copyPages(document, document.getPageIndices());
+        pages.forEach(page => combined.addPage(page));
+      }
+      file = new File([await combined.save()], 'combined-labels.pdf', { type: 'application/pdf' });
+    }
     if (!file || (!file.type.includes('pdf') && !file.name.toLowerCase().endsWith('.pdf'))) {
       setMessage('Choose a PDF file to get started.');
       return;
     }
-    setBusy(true); setProgress(0); setResult(null); setMessage('Reading PDF'); setFileName(file.name);
+    setBusy(true); setProgress(0); setResult(null); setMessage('Reading PDF'); setFileName(files.map(item => item.name).join(', '));
     try {
       const source = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
       const output = await PDFDocument.create();
@@ -462,7 +500,31 @@ function App() {
     } finally { setBusy(false); }
   }, [mode, amazonWithSku, amazonOrderSummary, amazonTopText]);
 
-  const onInputChange = event => { processFile(event.target.files?.[0]); event.target.value = ''; };
+  const addSelectedFiles = files => {
+    const pdfs = Array.from(files || []).filter(file => file.type.includes('pdf') || file.name.toLowerCase().endsWith('.pdf'));
+    const currentKeys = new Set(selectedFiles.map(file => `${file.name}|${file.size}|${file.lastModified}`));
+    const incomingKeys = new Set();
+    const duplicateCount = pdfs.filter(file => {
+      const key = `${file.name}|${file.size}|${file.lastModified}`;
+      if (currentKeys.has(key) || incomingKeys.has(key)) return true;
+      incomingKeys.add(key);
+      return false;
+    }).length;
+    setSelectedFilesByMode(current => {
+      const existing = current[mode];
+      const seen = new Set(existing.map(file => `${file.name}|${file.size}|${file.lastModified}`));
+      const newFiles = pdfs.filter(file => {
+        const key = `${file.name}|${file.size}|${file.lastModified}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      return { ...current, [mode]: [...existing, ...newFiles] };
+    });
+    setUploadNotice(duplicateCount ? `${duplicateCount === 1 ? 'This PDF is' : 'These PDFs are'} already added. Duplicate uploads are skipped.` : '');
+    if (pdfs.length) setMessage('');
+  };
+  const onInputChange = event => { addSelectedFiles(event.target.files); event.target.value = ''; };
   const onFileDragOver = event => {
     if (Array.from(event.dataTransfer.types).includes('Files')) {
       event.preventDefault();
@@ -473,23 +535,23 @@ function App() {
     if (!event.currentTarget.contains(event.relatedTarget)) setIsDragOver(false);
   };
   const onFileDrop = event => {
-    const file = event.dataTransfer.files?.[0];
-    if (!file) return;
+    const files = event.dataTransfer.files;
+    if (!files?.length) return;
     event.preventDefault();
     setIsDragOver(false);
-    processFile(file);
+    addSelectedFiles(files);
   };
 
   return <div className={`app-shell theme-${mode}`} onDragOver={onFileDragOver} onDragLeave={onFileDragLeave} onDrop={onFileDrop}>
     <header className="topbar"><a className="brand" href="#"><span className="brand-icon">L</span><span>labelflow<span className="brand-dot">.</span></span></a><div className="topbar-note"><span className="lock">⌑</span> Private processing <span className="top-separator">·</span> Files stay on your device</div></header>
-    <main className="main">
+    <main className="main dashboard-layout">
+      <aside className="platform-drawer"><div className="drawer-title">PLATFORMS</div>{!busy && <div className="platform-list"><button className={mode === 'flipkart' ? 'active' : ''} onClick={() => { setMode('flipkart'); setResult(null); setMessage(''); }}><span className="platform-icon flipkart-icon" aria-hidden="true"><b>F</b></span><span>Flipkart</span></button><button className={mode === 'amazon' ? 'active' : ''} onClick={() => { setMode('amazon'); setResult(null); setMessage(''); }}><span className="platform-icon amazon-icon" aria-hidden="true"><span>a</span><i /></span><span>Amazon</span></button></div>}</aside>
+      <div className="workspace-column">
       <div className="hero"><div className="pill">{mode === 'amazon' ? 'AMAZON LABEL TOOL' : 'FLIPKART LABEL TOOL'}</div><h1>{mode === 'amazon' ? <>Invoices removed.<br/><span>Labels ready.</span></> : <>Labels cropped.<br/><span>Ready to print.</span></>}</h1></div>
-      {!busy && <div className="mode-picker" role="group" aria-label="Shipping platform"><button className={mode === 'flipkart' ? 'selected' : ''} onClick={() => setMode('flipkart')}>Flipkart <small>Auto-crop labels</small></button><button className={mode === 'amazon' ? 'selected' : ''} onClick={() => setMode('amazon')}>Amazon <small>Remove invoice pages</small></button></div>}
-      {mode === 'amazon' && <label className="amazon-sku-option"><input type="checkbox" checked={amazonWithSku} disabled={busy} onChange={event => setAmazonWithSku(event.target.checked)} /><span>Print SKU on labels</span></label>}
-      {mode === 'amazon' && <label className="amazon-sku-option"><input type="checkbox" checked={amazonOrderSummary} disabled={busy || !amazonWithSku} onChange={event => setAmazonOrderSummary(event.target.checked)} /><span>Include order summary</span></label>}
-      {mode === 'amazon' && <label className="amazon-top-text-option"><span>Optional text at label top</span><input type="text" value={amazonTopText} maxLength={120} disabled={busy} onChange={event => setAmazonTopText(event.target.value)} placeholder="e.g. If you like our product, please leave a 5-star rating" /></label>}
+      <div className="upload-heading"><span>↥</span><strong>Upload file</strong></div>
+      {uploadNotice && !busy && <div className="upload-notice" role="status">ⓘ {uploadNotice}</div>}
       <section className={`drop-card ${isDragOver ? 'drop-active' : ''} ${busy ? 'is-busy' : ''}`}>
-        {!busy && !result && <><div className="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></div><h2>Drop your PDF here</h2><p>or choose a file from your device</p><button className="button primary" onClick={() => inputRef.current?.click()}>Choose PDF</button><div className="file-note">PDF files · Multiple labels supported</div></>}
+        {!busy && !result && <><div className="upload-prompt"><div className="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></div><p>Drag &amp; Drop your files or <button onClick={() => inputRef.current?.click()}>Browse</button></p></div>{selectedFiles.length > 0 && <div className="selected-file-row" aria-label="Selected PDF files">{selectedFiles.map((file, index) => <div className="selected-file-card" key={`${file.name}-${index}`} title={file.name}><button className="remove-file-button" type="button" aria-label={`Remove ${file.name}`} onClick={() => setSelectedFilesByMode(current => ({ ...current, [mode]: current[mode].filter((_, fileIndex) => fileIndex !== index) }))}>×</button>{fileThumbnails[index] ? <img src={fileThumbnails[index]} alt="" /> : <div className="file-thumbnail-placeholder">PDF</div>}<span>{file.name}</span></div>)}</div>}</>}
         {busy && <div className="processing"><div className="spinner"></div><h2>{mode === 'amazon' ? 'Keeping your Amazon labels' : 'Working through your labels'}</h2><p>{message}</p><div className="progress-track"><div className="progress-fill" style={{width: `${Math.max(5, progress)}%`}} /></div><div className="progress-caption"><span>{mode === 'amazon' ? 'Removing invoice pages' : 'Auto-cropping pages'}</span><span>{progress}%</span></div></div>}
         {!busy && result && <div className="ready"><div className="ready-tag">ALL DONE</div><h2>Your labels are ready.</h2><p><strong>{result.pages} label{result.pages === 1 ? '' : 's'}</strong> {mode === 'amazon' ? 'kept from' : 'cropped from'} {fileName}</p><a className="button primary download" href={result.url} download={result.downloadName} onClick={() => {
           const downloadUrl = result.url;
@@ -504,11 +566,14 @@ function App() {
             setFileName('');
           }, 1000);
         }}>Download {mode === 'amazon' ? 'labels' : 'cropped PDF'} <span>↓</span></a><button className="button text-button" onClick={() => {setResult(null);setMessage('');inputRef.current?.click()}}>{mode === 'amazon' ? 'Process another PDF' : 'Crop another PDF'}</button></div>}
-        <input ref={inputRef} className="file-input" type="file" accept="application/pdf,.pdf" onChange={onInputChange}/>
+        <input ref={inputRef} className="file-input" type="file" accept="application/pdf,.pdf" multiple onChange={onInputChange}/>
       </section>
+      {!busy && !result && <div className="upload-footer"><span>{mode === 'amazon' && amazonWithSku && amazonOrderSummary ? '3 settings on' : mode === 'amazon' && amazonWithSku ? '1 setting on' : 'No settings on'}</span>{selectedFiles.length > 0 && <button className="button primary process-files-button" onClick={() => processFile(selectedFiles)}>▷ &nbsp; Proceed</button>}</div>}
       {message && !busy && !result && <div className="error-message" role="status">{message}</div>}
       <section className="how"><div className="how-heading"><span>MADE FOR QUICK SHIPPING</span><h2>{mode === 'amazon' ? 'Keep labels. Drop invoice pages.' : 'From print file to label file.'}</h2></div><div className="steps"><article><div className="step-icon">01</div><div><h3>Upload your PDF</h3><p>Single page or a whole batch of labels.</p></div></article><article><div className="step-icon green">✦</div><div><h3>{mode === 'amazon' ? 'We remove invoice pages' : 'We find the top label'}</h3><p>{mode === 'amazon' ? 'Shipping label pages stay full size.' : 'Each page is cropped automatically.'}</p></div></article><article><div className="step-icon">↓</div><div><h3>Download and print</h3><p>{mode === 'amazon' ? 'Original label pages, with invoices removed.' : 'One label per 4 × 6 inch PDF page.'}</p></div></article></div></section>
       <div className="privacy"><span>⌑</span> Your PDF is processed locally in your browser. It is never uploaded to a server.</div>
+      </div>
+      <aside className="options-drawer"><h2>{mode === 'amazon' ? 'Amazon settings' : 'Flipkart settings'}</h2><p>Saved for this session</p>{mode === 'amazon' ? <><label className="amazon-sku-option"><input type="checkbox" checked={amazonWithSku} disabled={busy} onChange={event => setAmazonWithSku(event.target.checked)} /><span>Print SKU on labels</span></label><label className="amazon-sku-option"><input type="checkbox" checked={amazonOrderSummary} disabled={busy || !amazonWithSku} onChange={event => setAmazonOrderSummary(event.target.checked)} /><span>Include order summary</span></label><label className="amazon-top-text-option"><span>Optional text at label top</span><input type="text" value={amazonTopText} maxLength={120} disabled={busy} onChange={event => setAmazonTopText(event.target.value)} placeholder="Add text for the label" /></label></> : <div className="settings-empty">More Flipkart options can be added here.</div>}</aside>
     </main>
     <footer><span>labelflow<span className="brand-dot">.</span></span><span>Created by Bhaudip Anghan</span><span>Made for a smoother shipping day</span></footer>
   </div>;
