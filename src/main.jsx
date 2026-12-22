@@ -111,6 +111,39 @@ function addAmazonProductsToLabel(page, products, font, bandX) {
   });
 }
 
+function addAmazonOrderSummary(output, labelsToKeep, bold, regular) {
+  const summary = new Map();
+  for (const { invoice } of labelsToKeep) {
+    for (const product of invoice?.products || []) {
+      const row = summary.get(product.sku) || { orders: 0, qty: 0 };
+      row.orders += 1;
+      row.qty += Number(product.qty);
+      summary.set(product.sku, row);
+    }
+  }
+  const page = output.addPage([595.28, 841.89]);
+  const x = 48;
+  const tableWidth = 499;
+  const columns = [x, x + 48, x + 338, x + 418, x + tableWidth];
+  const rowHeight = 28;
+  let top = 770;
+  page.drawText('Amazon Order Summary', { x, y: 800, size: 20, font: bold, color: rgb(0, 0, 0) });
+  const drawRow = (cells, isHeader = false) => {
+    const bottom = top - rowHeight;
+    for (let col = 0; col < 4; col++) {
+      page.drawRectangle({ x: columns[col], y: bottom, width: columns[col + 1] - columns[col], height: rowHeight, borderColor: rgb(0, 0, 0), borderWidth: 1, color: isHeader ? rgb(0.92, 0.94, 0.97) : rgb(1, 1, 1) });
+      page.drawText(String(cells[col]), { x: columns[col] + 8, y: bottom + 9, size: isHeader ? 11 : 10, font: isHeader ? bold : regular, color: rgb(0, 0, 0) });
+    }
+    top = bottom;
+  };
+  drawRow(['No.', 'SKU', 'Orders', 'Total Qty'], true);
+  let number = 1;
+  for (const [sku, row] of summary) {
+    if (top - rowHeight < 48) break;
+    drawRow([number++, sku.slice(0, 44), row.orders, row.qty]);
+  }
+}
+
 function addAmazonTopMessage(page, value, font) {
   const text = String(value || '').trim().replace(/\s+/g, ' ');
   if (!text) return;
@@ -384,6 +417,7 @@ function App() {
         }
         const hasAmazonTopText = amazonTopText.trim().length > 0;
         const font = amazonWithSku || hasAmazonTopText ? await output.embedFont(StandardFonts.HelveticaBold) : null;
+        const summaryFont = amazonWithSku ? await output.embedFont(StandardFonts.Helvetica) : null;
         const copiedPages = await output.copyPages(editableSource, labelsToKeep.map(({ label }) => label.pageNo - 1));
         for (let index = 0; index < copiedPages.length; index++) {
           const page = copiedPages[index];
@@ -396,7 +430,9 @@ function App() {
           output.addPage(page);
           setProgress(60 + Math.round(((index + 1) / copiedPages.length) * 40));
         }
+        if (amazonWithSku) addAmazonOrderSummary(output, labelsToKeep, font, summaryFont);
         outputPageCount = labelsToKeep.length;
+        if (amazonWithSku) outputPageCount += 1;
         setProgress(100);
       } else {
         setMessage('Checking for a Flipkart shipping label');
