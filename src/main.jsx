@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
@@ -96,14 +96,14 @@ function findInvoiceForLabel(labelId, invoices, labelPageNo) {
 
 function addAmazonProductsToLabel(page, products, font, bandX) {
   // Print quantity and SKU as one text line per product, below the label details.
-  const band = { x: bandX, top: 185, width: 499, lineHeight: 12 };
+  const band = { x: bandX, top: 185, width: 499, lineHeight: 16 };
   const printable = products.slice(0, 5).map(product => `Q-${product.qty} : ${product.sku}`);
   if (products.length > printable.length) printable[printable.length - 1] = 'More items: check this label';
   const bandHeight = printable.length * band.lineHeight + 6;
   page.drawRectangle({ x: band.x, y: band.top - bandHeight, width: band.width, height: bandHeight, color: rgb(1, 1, 1) });
   printable.forEach((line, index) => {
     const maxWidth = band.width - 12;
-    const fontSize = Math.max(4, Math.min(9, maxWidth / font.widthOfTextAtSize(line, 9) * 9));
+    const fontSize = Math.max(4, Math.min(12, maxWidth / font.widthOfTextAtSize(line, 12) * 12));
     page.drawText(line, {
       x: band.x + 6, y: band.top - 10 - index * band.lineHeight,
       size: fontSize, font, color: rgb(0, 0, 0),
@@ -114,11 +114,11 @@ function addAmazonProductsToLabel(page, products, font, bandX) {
 function addAmazonTopMessage(page, value, font) {
   const text = String(value || '').trim().replace(/\s+/g, ' ');
   if (!text) return;
-  const fontSize = Math.min(10, (page.getWidth() - 36) / font.widthOfTextAtSize(text, 10) * 10);
+  const fontSize = Math.min(16, (page.getWidth() - 36) / font.widthOfTextAtSize(text, 12) * 16);
   const safeFontSize = Math.max(4, fontSize);
   const textWidth = font.widthOfTextAtSize(text, safeFontSize);
   page.drawText(text, {
-    x: (page.getWidth() - textWidth) / 2,
+    x: 18,
     y: page.getHeight() - 21,
     size: safeFontSize,
     font,
