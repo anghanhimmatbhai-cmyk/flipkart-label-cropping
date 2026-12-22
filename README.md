@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # LabelFlow — Shipping label PDF tool
 
 A browser based React app that accepts a print-label PDF and creates a new PDF with the top shipping-label area from every page. Output pages are 4.1 × 6 inches at 203 DPI. PDF processing happens locally in the browser.
@@ -28,3 +29,6 @@ GitHub Pages sites are publicly available on the internet, even when the source 
 ## Automatic crop behavior
 
 For each A4 source page the cropper scans a 3.42 × 5 inch window around the top label and selects its horizontal position by printed detail. The crop leaves a small, balanced margin around the label and stops before the invoice below. It then scales that region to 4.1 × 6 inches at 203 DPI. Label-sized input pages are preserved. Each page is processed independently.
+=======
+# label-cropping-order-summary-
+>>>>>>> 1beb23fe0048802720414174e780a0c4ce6ef304
