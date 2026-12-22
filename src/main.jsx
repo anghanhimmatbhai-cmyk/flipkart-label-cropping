@@ -322,6 +322,7 @@ function App() {
   const [fileName, setFileName] = useState('');
   const [mode, setMode] = useState('flipkart');
   const [amazonWithSku, setAmazonWithSku] = useState(true);
+  const [amazonOrderSummary, setAmazonOrderSummary] = useState(false);
   const [amazonTopText, setAmazonTopText] = useState('');
 
   useEffect(() => {
@@ -430,9 +431,9 @@ function App() {
           output.addPage(page);
           setProgress(60 + Math.round(((index + 1) / copiedPages.length) * 40));
         }
-        if (amazonWithSku) addAmazonOrderSummary(output, labelsToKeep, font, summaryFont);
+        if (amazonWithSku && amazonOrderSummary) addAmazonOrderSummary(output, labelsToKeep, font, summaryFont);
         outputPageCount = labelsToKeep.length;
-        if (amazonWithSku) outputPageCount += 1;
+        if (amazonWithSku && amazonOrderSummary) outputPageCount += 1;
         setProgress(100);
       } else {
         setMessage('Checking for a Flipkart shipping label');
@@ -459,7 +460,7 @@ function App() {
       console.error(error);
       setMessage(error?.message || 'This PDF could not be processed. Please try another file.');
     } finally { setBusy(false); }
-  }, [mode, amazonWithSku, amazonTopText]);
+  }, [mode, amazonWithSku, amazonOrderSummary, amazonTopText]);
 
   const onInputChange = event => { processFile(event.target.files?.[0]); event.target.value = ''; };
   const onFileDragOver = event => {
@@ -485,6 +486,7 @@ function App() {
       <div className="hero"><div className="pill">{mode === 'amazon' ? 'AMAZON LABEL TOOL' : 'FLIPKART LABEL TOOL'}</div><h1>{mode === 'amazon' ? <>Invoices removed.<br/><span>Labels ready.</span></> : <>Labels cropped.<br/><span>Ready to print.</span></>}</h1></div>
       {!busy && <div className="mode-picker" role="group" aria-label="Shipping platform"><button className={mode === 'flipkart' ? 'selected' : ''} onClick={() => setMode('flipkart')}>Flipkart <small>Auto-crop labels</small></button><button className={mode === 'amazon' ? 'selected' : ''} onClick={() => setMode('amazon')}>Amazon <small>Remove invoice pages</small></button></div>}
       {mode === 'amazon' && <label className="amazon-sku-option"><input type="checkbox" checked={amazonWithSku} disabled={busy} onChange={event => setAmazonWithSku(event.target.checked)} /><span>Print SKU on labels</span></label>}
+      {mode === 'amazon' && <label className="amazon-sku-option"><input type="checkbox" checked={amazonOrderSummary} disabled={busy || !amazonWithSku} onChange={event => setAmazonOrderSummary(event.target.checked)} /><span>Include order summary</span></label>}
       {mode === 'amazon' && <label className="amazon-top-text-option"><span>Optional text at label top</span><input type="text" value={amazonTopText} maxLength={120} disabled={busy} onChange={event => setAmazonTopText(event.target.value)} placeholder="e.g. If you like our product, please leave a 5-star rating" /></label>}
       <section className={`drop-card ${isDragOver ? 'drop-active' : ''} ${busy ? 'is-busy' : ''}`}>
         {!busy && !result && <><div className="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></div><h2>Drop your PDF here</h2><p>or choose a file from your device</p><button className="button primary" onClick={() => inputRef.current?.click()}>Choose PDF</button><div className="file-note">PDF files · Multiple labels supported</div></>}
